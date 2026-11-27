@@ -184,6 +184,14 @@ def poll_queue()
       # ignore(): fetch() returns bool, but an if with no else must be unit.
       # Without this the branch's bool becomes the if's value and the type
       # checker rejects it (Error 5: unit vs bool). ignore converts it.
+      #
+      # NOTE: a show_source.skip() call after fetch() was tried here on
+      # 2026-11-19 to make a newly queued URI preempt the playing item
+      # immediately. It was REVERTED the same day: with it, every show and
+      # stream transition failed on this 2.2.4-1+dev build. Do not re-add
+      # skip() here without first reading the journal from a failed
+      # transition -- the abort it performs interacts badly with the
+      # fetch()-appended request on this build.
       ignore(show_source.fetch())
     end
   end
@@ -217,6 +225,16 @@ main_out = mksafe(mux)
 # store. The plain branch passes NO transport token, so it uses the build's
 # default transport, which is exactly the behavior this file has always had.
 # Every argument except the transport line is identical between branches.
+#
+# send_icy_metadata=false: the ICY mechanism updates the song title by opening
+# a SEPARATE connection to Icecast for every track change (for mp3 it defaults
+# to true). On this stack each of those connections is a fresh TLS handshake,
+# and the journal from 19 Nov 2026 shows the pattern: Certificate dumps at
+# every transition, then wedges in which Icecast kept receiving the stream
+# while its listener path sent nothing (dead air for listeners, source
+# counters healthy). Disabling it removes the per-track connections entirely.
+# Cost: the title listeners see freezes at whatever was set when this output
+# (re)connected. Icecast config and TLS transport are untouched.
 if use_ssl then
   output.icecast(
     %mp3(bitrate=128),
@@ -225,6 +243,7 @@ if use_ssl then
     user=icecast_user,
     password=icecast_pass,
     mount=icecast_mount,
+    send_icy_metadata=false,
     transport=http.transport.ssl(),
     name="Road Unit Radio",
     description="Community radio automation",
@@ -241,6 +260,7 @@ else
     user=icecast_user,
     password=icecast_pass,
     mount=icecast_mount,
+    send_icy_metadata=false,
     name="Road Unit Radio",
     description="Community radio automation",
     genre="various",

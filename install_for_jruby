@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS shows (
     title TEXT,
     feed_url TEXT UNIQUE NOT NULL,
     episode_limit INTEGER DEFAULT 0,
+    sortby INTEGER DEFAULT 0,
     archive INTEGER DEFAULT 0,
     opml_import INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS episodes (
     played INTEGER DEFAULT 0,
     local_path TEXT,
     file_size_bytes INTEGER DEFAULT 0,
+    published_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 SQL
@@ -233,4 +235,3 @@ echo "==> Cron entries installed for user liquidsoap"
 echo
 echo "==> Done. Review ${CONFIG_JSON}, then:"
 echo "    systemctl start ${SERVICE_NAME}"
-

@@ -116,10 +116,21 @@ def ensure_schema
         played INTEGER DEFAULT 0,
         local_path TEXT,
         file_size_bytes INTEGER DEFAULT 0,
+        published_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       )
     ))
     log("INFO", "Created episodes table in played.db")
+  end
+
+  # Migration for databases created before publish-date retention: add the
+  # episode's feed publish date (nil when unknown). Retention orders by
+  # COALESCE(published_at, created_at), so undated rows fall back to download
+  # order and always sort after dated ones. Idempotent; runs in both scripts,
+  # so deployment order does not matter.
+  unless $db_p[:episodes].columns.include?(:published_at)
+    $db_p.execute(%(ALTER TABLE episodes ADD COLUMN published_at TIMESTAMP))
+    log("INFO", "Added episodes.published_at column (feed publish date)")
   end
 end
 
@@ -145,22 +156,24 @@ def queued_episode_paths
   queued_text
 end
 
-# Enforce a show's episode_limit: keep the `limit` most recently RECORDED
-# episodes (created_at descending -- created_at is download/insert time) and
-# remove the rest from played.db and from disk. A file still referenced by any
-# queue file is skipped and left for a later pass, so a queued or on-air
-# episode is never deleted underneath liquidsoap. Mirrors the same-named
-# function in update_playlists.rb; the only difference is this file's
-# two-argument log(level, msg) and the QUEUE_DIRS guard list above.
+# Enforce a show's episode_limit: keep the `limit` most recently PUBLISHED
+# episodes (COALESCE(published_at, created_at) descending -- the feed publish
+# date when known, download/insert time otherwise, and undated rows always
+# sort after dated ones) and remove the rest from played.db and from disk. A
+# file still referenced by any queue file is skipped and left for a later
+# pass, so a queued or on-air episode is never deleted underneath liquidsoap.
+# Mirrors the same-named function in update_playlists.rb; the only difference
+# is this file's two-argument log(level, msg) and the QUEUE_DIRS guard list.
 def prune_show_episodes(show, limit, dry_run)
   show_guid = show[:guid]
   total = $db_p[:episodes].where(show_guid: show_guid).count
   excess = total - limit
   return 0 if excess <= 0
 
+  recency = Sequel.function(:coalesce, :published_at, :created_at)
   keep_guids = $db_p[:episodes]
                  .where(show_guid: show_guid)
-                 .order(Sequel.desc(:created_at), :guid)
+                 .order(Sequel.desc(recency), :guid)
                  .limit(limit)
                  .select_map(:guid)
 
@@ -169,7 +182,7 @@ def prune_show_episodes(show, limit, dry_run)
   victims = $db_p[:episodes]
               .where(show_guid: show_guid)
               .exclude(guid: keep_guids)
-              .order(Sequel.desc(:created_at), :guid)
+              .order(Sequel.desc(recency), :guid)
               .all
 
   deleted = 0
@@ -701,12 +714,35 @@ def cmd_fetch_all
         played: 0,
         local_path: dest,
         file_size_bytes: size,
+        published_at: ep[:published_at],
         created_at: now
       )
       admitted += 1
       new_eps += 1
     end
     log("INFO", "#{show[:slug]}: #{new_eps} new episodes downloaded")
+
+    # Publish-date backfill: stamp any of this show's recorded episodes whose
+    # published_at is still nil with the date from the feed we just parsed,
+    # matched by GUID. Items no longer listed in the feed keep nil and
+    # retention falls back to their created_at. Idempotent and cheap: the
+    # UPDATE only touches rows that still lack a date.
+    if limit > 0
+      dated = {}
+      parsed[:items].each do |ep|
+        dated[ep[:guid]] = ep[:published_at] if ep[:published_at]
+      end
+      unless dated.empty?
+        undated = $db_p[:episodes]
+                    .where(show_guid: show[:guid], published_at: nil)
+                    .select_map(:guid)
+        undated.each do |guid|
+          next unless dated.key?(guid)
+          $db_p[:episodes].where(guid: guid).update(published_at: dated[guid])
+        end
+      end
+    end
+
     # Backstop prune: brings a show already over its episode_limit back down
     # without downloading anything (for example after lowering the limit
     # below an existing backfill). A show exactly at its limit admits nothing

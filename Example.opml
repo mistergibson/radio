@@ -2,12 +2,11 @@
 <opml version="2.0">
   <head>
     <title>Radio show subscriptions</title>
-    <dateCreated>Tue, 17 Nov 2026 12:32:30 -0800</dateCreated>
+    <dateCreated>Fri, 27 Nov 2026 11:25:23 -0800</dateCreated>
   </head>
   <body>
     <outline type="rss" text="12 Byzantine Rulers: The History of The Byzantine Empire" title="12 Byzantine Rulers: The History of The Byzantine Empire" xmlUrl="https://12byzantinerulers.com/rss.xml"/>
     <outline type="rss" text="21st Century Wire" title="21st Century Wire" xmlUrl="https://sundaywire.libsyn.com/rss"/>
-    <outline type="rss" text="2 Skeptical Chaps" title="2 Skeptical Chaps" xmlUrl="https://2skepticalchaps.libsyn.com/rss"/>
     <outline type="rss" text="Alternative Visions" title="Alternative Visions" xmlUrl="http://alternativevisions.podbean.com/feed/"/>
     <outline type="rss" text="Ashes Ashes" title="Ashes Ashes" xmlUrl="https://pinecast.com/feed/ashes-ashes"/>
     <outline type="rss" text="Citizen Radio" title="Citizen Radio" xmlUrl="http://feeds.feedburner.com/CitizenRadio"/>
@@ -39,6 +38,7 @@
     <outline type="rss" text="Revolutions" title="Revolutions" xmlUrl="https://revolutionspodcast.libsyn.com/rss"/>
     <outline type="rss" text="Solarpunk Presents" title="Solarpunk Presents" xmlUrl="https://feeds.acast.com/public/shows/solarpunk-presents"/>
     <outline type="rss" text="Sustainability Solved" title="Sustainability Solved" xmlUrl="https://feeds.captivate.fm/sustainabilitysolvedpodcast/"/>
+    <outline type="rss" text="The Appeal" title="The Appeal" xmlUrl="https://theappealpodcast.libsyn.com/rss"/>
     <outline type="rss" text="The BradCast w/ Brad Friedman" title="The BradCast w/ Brad Friedman" xmlUrl="https://bradblog.com/podcastgen/bradcast/feed.xml"/>
     <outline type="rss" text="The British History Podcast" title="The British History Podcast" xmlUrl="https://feeds.feedburner.com/TheBritishHistoryPodcast"/>
     <outline type="rss" text="The Energy Gang" title="The Energy Gang" xmlUrl="https://rss.art19.com/the-energy-gang"/>

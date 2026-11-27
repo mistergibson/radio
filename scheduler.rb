@@ -65,6 +65,20 @@ FIRE_MARKER_DIR = File.join(STATE_DIR, "fire_markers")
 # Live-capture output dir: ffmpeg writes scheduled stream slots here as finite
 # MP3s that station.liq plays like any other local file.
 CAPTURE_DIR = File.join(STORAGE, "captures")
+# A live ffmpeg touches its capture file continuously, so a capture whose
+# mtime is older than this many seconds while its slot's writing window is
+# still open has a dead writer (the source stream ended prematurely, as the
+# 2026-11-19 OPB capture did 36 minutes into a 7-hour slot). The scheduler
+# then clears the queue so background music resumes within a minute instead
+# of the decoder stalling on the frozen file for hours.
+CAPTURE_STALL_SECONDS = 120
+# How long fire_stream waits for ffmpeg's first byte before giving up on a
+# capture. The input is often HTTPS (streams.kpfa.org:8443 and the like), so
+# the first byte waits on a TLS handshake whose length the network decides.
+# A fixed 5s grace turned that into a coin flip: on 2026-11-19 the 17:00 KPFA
+# handshake outlasted the sleep, the queue was cleared, and a healthy capture
+# played to nobody.
+CAPTURE_STARTUP_SECONDS = 30
 
 # Create dirs and make them world-writable-ish (0775) so the cron-run process
 # can write into them even though the installer's chown ran before queues/ existed.
@@ -212,9 +226,18 @@ def resolve_show(slug)
   end
 
   total_eps   = played_db[:episodes].where(show_guid: show[:guid]).count
+  # Per-show episode ordering (shows.sortby), matching update_playlists.rb's
+  # episode_order: recency is COALESCE(published_at, created_at) -- the feed
+  # publish date when known, download time otherwise -- so undated old-era
+  # rows always sort after dated ones; :guid breaks ties deterministically.
+  #   sortby 0 (default): NEWEST first -- Sequel.desc(recency)
+  #   sortby 1:           OLDEST first -- Sequel.asc(recency), archive from
+  #                       its beginning
+  recency = Sequel.function(:coalesce, :published_at, :created_at)
+  order = show[:sortby].to_i == 1 ? Sequel.asc(recency) : Sequel.desc(recency)
   unplayed_ep = played_db[:episodes]
                    .where(show_guid: show[:guid], played: 0)
-                   .order(Sequel.desc(:created_at))
+                   .order(order, :guid)
                    .first
 
   if unplayed_ep.nil?
@@ -223,10 +246,24 @@ def resolve_show(slug)
     #   * episodes but all played -> archive-cycle reset isn't running
     if total_eps.zero?
       log("WARN: show '#{slug}' (#{show[:title]}) has ZERO episodes in played.db; run fetch_podcasts.rb --fetch-all to populate it")
+      return nil
     else
-      log("WARN: show '#{slug}' (#{show[:title]}) has #{total_eps} episode(s) but ALL are marked played; nothing to queue until new episodes arrive or flags reset")
+      # Archive-cycle reset: every episode is marked played. Set them all back
+      # to unplayed and select again, so an exhausted show starts over until
+      # new episodes arrive. (update_playlists.rb's process_show has the same
+      # reset, but its :30 cron run only fires entries scheduled at :30, so
+      # this scheduler -- which fires everything else -- must own it too.)
+      played_db[:episodes].where(show_guid: show[:guid]).update(played: 0)
+      log("RESET: show '#{slug}' (#{show[:title]}) exhausted; #{total_eps} episode(s) set back to unplayed")
+      unplayed_ep = played_db[:episodes]
+                     .where(show_guid: show[:guid], played: 0)
+                     .order(order, :guid)
+                     .first
+      if unplayed_ep.nil?
+        log("WARN: show '#{slug}' reset produced no selectable episode")
+        return nil
+      end
     end
-    return nil
   end
 
   ep = unplayed_ep
@@ -347,6 +384,39 @@ def expire_queue_if_due(now)
   clear_uri_file(QUEUE_FILE)
 end
 
+# Stalled-capture check, run at the top of every cron tick right after
+# expire_queue_if_due. A stream capture is written continuously by ffmpeg
+# while its slot is open; if the writer dies early (the source stream ends
+# prematurely), liquidsoap's decoder blocks on the frozen growing file and
+# the station sits in silence until something else ends the request -- the
+# 4-hour stall heard after the 2026-11-19 00:00 OPB capture died at 00:36.
+# Detection: the queued URI is a file under CAPTURE_DIR, the slot is still
+# inside its writing window (slot expiry is capture length + 300s slack, so
+# "expiry - 300" is when ffmpeg was supposed to stop), and the file's mtime
+# is older than CAPTURE_STALL_SECONDS. A healthy capture is never touched:
+# ffmpeg updates mtime with every write, and a capture that reaches its
+# natural end is left to the normal expiry. Clearing the queue and the meta
+# makes background music resume within one cron minute and frees shims to
+# fill the rest of the slot.
+def expire_stalled_capture_if_due(now)
+  return unless File.exist?(QUEUE_FILE)
+  uri = File.read(QUEUE_FILE).strip
+  return if uri.empty?
+  return unless uri.start_with?(CAPTURE_DIR + File::SEPARATOR)
+  exp = queue_expiry
+  return if exp.nil?
+  writer_end = exp.to_i - 300
+  return if now.to_i >= writer_end
+  begin
+    stalled_for = now.to_i - File.mtime(uri).to_i
+    return if stalled_for < CAPTURE_STALL_SECONDS
+    log("CAPTURE STALLED: #{uri} unwritten for #{stalled_for}s with #{writer_end - now.to_i}s of slot left; writer dead, clearing queue -> background music")
+    clear_uri_file(QUEUE_FILE)
+  rescue => e
+    log("WARN: stalled-capture check failed for #{uri}: #{e.message}")
+  end
+end
+
 def clear_uri_file(path)
   begin
     File.delete(QUEUE_META) if File.exist?(QUEUE_META)
@@ -433,8 +503,27 @@ def fire_stream(url, runlength_sec = nil)
   # purely by whether the capture file has real bytes in it -- that's the actual
   # signal station.liq needs. (Process.waitpid2 with WNOHANG returns nil on
   # JRuby for a freshly spawned child, so we don't use it for liveness.)
-  sleep 5
-  size = File.exist?(cap) ? File.size(cap) : 0
+  # Give ffmpeg a moment to open the input and start writing. We judge success
+  # purely by whether the capture file has real bytes in it -- that's the actual
+  # signal station.liq needs. (Process.waitpid2 with WNOHANG returns nil on
+  # JRuby for a freshly spawned child, so we don't use it for liveness.)
+  #
+  # The input is often HTTPS (streams.kpfa.org:8443 and the like), so ffmpeg's
+  # first byte waits on a TLS handshake whose length the network decides. A
+  # fixed 5s grace turned that handshake into a coin flip: on 2026-11-19 the
+  # 17:00 KPFA handshake outlasted the sleep, the queue was cleared, and a
+  # healthy capture played to nobody. Poll patiently instead: queue the moment
+  # bytes appear, give up only after CAPTURE_STARTUP_SECONDS, and kill the
+  # writer on give-up so it cannot spend the whole slot capturing into a file
+  # no one plays.
+  size = 0
+  waited = 0
+  while waited < CAPTURE_STARTUP_SECONDS
+    sleep 2
+    waited += 2
+    size = File.exist?(cap) ? File.size(cap) : 0
+    break if size > 0
+  end
 
   if size > 0
     # TTL = capture length + 5 min slack: ffmpeg stops writing after dur, and
@@ -445,10 +534,17 @@ def fire_stream(url, runlength_sec = nil)
     write_uri_file(QUEUE_FILE, cap, dur + 300, dur)
     log("QUEUED stream capture: #{cap} (size=#{size} bytes so far, expires in #{dur + 300}s)")
   else
-    # ffmpeg wrote nothing within 5s -- clear the queue so background music
-    # carries the slot instead of liquidsoap replaying a stale/broken URI.
-    log("WARN: capture not ready (size=#{size}); clearing queue -> background music")
+    # ffmpeg wrote nothing within the grace period -- clear the queue so
+    # background music carries the slot instead of liquidsoap replaying a
+    # stale/broken URI, and stop the writer so it cannot capture unwatched.
+    log("WARN: capture not ready after #{waited}s (size=0); clearing queue -> background music")
     clear_uri_file(QUEUE_FILE)
+    begin
+      Process.kill("TERM", pid)
+      log("KILLED capture writer pid=#{pid} (no bytes after #{waited}s)")
+    rescue => e
+      log("WARN: could not kill capture writer pid=#{pid}: #{e.message}")
+    end
     ff_err = File.read("#{cap}.fflog") rescue "<no log>"
     log("ffmpeg stderr: #{ff_err.strip[0, 400]}")
   end
@@ -518,6 +614,10 @@ def main
   # end (or the 4h show cap / capture+5min stream cap) without needing a new
   # scheduled event to overwrite it.
   expire_queue_if_due(now)
+
+  # Then the stalled-capture check: a stream capture whose ffmpeg writer died
+  # mid-slot must not leave the decoder blocked on a frozen file for hours.
+  expire_stalled_capture_if_due(now)
 
   # Dev hook: --dryfire-stream URL [SECS] fires one stream capture immediately,
   # bypassing the clock match. Lets us test the ffmpeg-capture path on demand

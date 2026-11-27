@@ -77,6 +77,7 @@ def ensure_schema
         feed_url TEXT NOT NULL,
         archive INTEGER DEFAULT 0,
         episode_limit INTEGER DEFAULT 0,
+        sortby INTEGER DEFAULT 0,
         opml_import INTEGER DEFAULT 0,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
@@ -93,6 +94,16 @@ def ensure_schema
     log("Added shows.episode_limit column (default 0 = no limit)")
   end
 
+  # Migration for per-show episode ordering: 0 (default) selects the NEWEST
+  # unplayed episode first (recency descending); 1 selects the OLDEST first
+  # (recency ascending), i.e. play the archive from its beginning. Recency is
+  # COALESCE(published_at, created_at), the same ordering retention uses.
+  # Idempotent; safe to run on any database.
+  unless $db_s[:shows].columns.include?(:sortby)
+    $db_s.execute(%Q{ALTER TABLE shows ADD COLUMN sortby INTEGER DEFAULT 0})
+    log("Added shows.sortby column (default 0 = newest first, 1 = oldest first)")
+  end
+
   unless table_exists?($db_p, :episodes)
     $db_p.execute(%Q{
       CREATE TABLE episodes (
@@ -104,9 +115,20 @@ def ensure_schema
         played INTEGER DEFAULT 0,
         local_path TEXT,
         file_size_bytes INTEGER DEFAULT 0,
+        published_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
     })
+  end
+
+  # Migration for databases created before publish-date retention: add the
+  # episode's feed publish date (nil when unknown). Retention orders by
+  # COALESCE(published_at, created_at), so undated rows fall back to download
+  # order and always sort after dated ones. Idempotent; runs in both scripts,
+  # so deployment order does not matter.
+  unless $db_p[:episodes].columns.include?(:published_at)
+    $db_p.execute(%Q{ALTER TABLE episodes ADD COLUMN published_at TIMESTAMP})
+    log("Added episodes.published_at column (feed publish date)")
   end
 end
 
@@ -125,9 +147,23 @@ def load_schedule
   entries
 end
 
-def find_next_episode(show_guid)
-  row = $db_p[:episodes].where(show_guid: show_guid, played: 0).order(:created_at).first
-  row
+# Per-show episode ordering (shows.sortby). Recency is
+# COALESCE(published_at, created_at): the feed publish date when known,
+# download/insert time otherwise, the same ordering prune_show_episodes uses,
+# so undated old-era rows always sort after dated ones and among themselves
+# by download time. :guid breaks ties so selection is deterministic.
+#   sortby 0 (default): NEWEST first -- Sequel.desc(recency)
+#   sortby 1:           OLDEST first -- Sequel.asc(recency), archive from its
+#                       beginning (the Bradcast behavior, made explicit)
+def episode_order(show)
+  recency = Sequel.function(:coalesce, :published_at, :created_at)
+  show[:sortby].to_i == 1 ? Sequel.asc(recency) : Sequel.desc(recency)
+end
+
+def find_next_episode(show)
+  $db_p[:episodes].where(show_guid: show[:guid], played: 0)
+                  .order(episode_order(show), :guid)
+                  .first
 end
 
 def mark_played(ep_guid)
@@ -138,20 +174,22 @@ def reset_show_episodes(show_guid)
   $db_p[:episodes].where(show_guid: show_guid).update(played: 0)
 end
 
-# Enforce one show's episode limit: keep the `limit` most recently RECORDED
-# episodes (created_at descending -- created_at is download/insert time), and
-# remove the rest from played.db and from disk. A file still referenced by any
-# queue file is skipped and left for a later pass, so a queued or on-air
-# episode is never deleted underneath liquidsoap.
+# Enforce one show's episode limit: keep the `limit` most recently PUBLISHED
+# episodes (COALESCE(published_at, created_at) descending -- the feed publish
+# date when known, download/insert time otherwise, and undated rows always
+# sort after dated ones), and remove the rest from played.db and from disk. A
+# file still referenced by any queue file is skipped and left for a later
+# pass, so a queued or on-air episode is never deleted underneath liquidsoap.
 def prune_show_episodes(show, limit, dry_run)
   show_guid = show[:guid]
   total = $db_p[:episodes].where(show_guid: show_guid).count
   excess = total - limit
   return 0 if excess <= 0
 
+  recency = Sequel.function(:coalesce, :published_at, :created_at)
   keep_guids = $db_p[:episodes]
                  .where(show_guid: show_guid)
-                 .order(Sequel.desc(:created_at), :guid)
+                 .order(Sequel.desc(recency), :guid)
                  .limit(limit)
                  .select_map(:guid)
 
@@ -175,7 +213,7 @@ def prune_show_episodes(show, limit, dry_run)
   victims = $db_p[:episodes]
               .where(show_guid: show_guid)
               .exclude(guid: keep_guids)
-              .order(Sequel.desc(:created_at), :guid)
+              .order(Sequel.desc(recency), :guid)
               .all
 
   deleted = 0
@@ -249,6 +287,37 @@ def cmd_set_limit(target, raw)
     log("Episode limit for #{show[:slug]} set to #{val} (was #{show[:episode_limit]})")
   else
     log("Episode limit for #{show[:slug]} removed (0 = no limit, was #{show[:episode_limit]})")
+  end
+  true
+end
+
+# --set-sortby <slug> <0|1>: set a show's episode ordering. 0 (default) plays
+# newest first; 1 plays oldest first, the archive from its beginning. Resolves
+# the show by exact slug first, then by feed_url, the same lookup process_show
+# and cmd_set_limit use. Returns true when the update was made.
+def cmd_set_sortby(target, raw)
+  unless target && raw
+    log("ERROR: Usage: update_playlists.rb --set-sortby <slug> <0|1>   (0 = newest first, 1 = oldest first)")
+    return false
+  end
+  unless raw.match?(/\A[01]\z/)
+    log("ERROR: sortby must be 0 (newest first) or 1 (oldest first), got: #{raw}")
+    return false
+  end
+  val = raw.to_i
+
+  show = $db_s[:shows].where(slug: target).first
+  show ||= $db_s[:shows].where(feed_url: target).first
+  if show.nil?
+    log("ERROR: Show not found: #{target}")
+    return false
+  end
+
+  $db_s[:shows].where(guid: show[:guid]).update(sortby: val)
+  if val == 1
+    log("Episode order for #{show[:slug]} set to OLDEST first (was #{show[:sortby]})")
+  else
+    log("Episode order for #{show[:slug]} set to NEWEST first (was #{show[:sortby]})")
   end
   true
 end
@@ -331,7 +400,12 @@ def process_show(target)
     if total > 0
       log("Resetting exhausted show: #{show[:title]}")
       reset_show_episodes(show[:guid])
-      first_ep = $db_p[:episodes].where(show_guid: show[:guid]).order(:created_at).first
+      # An exhausted show restarts its cycle from the end its sortby chooses:
+      # newest episode for sortby 0, oldest for sortby 1, matching
+      # find_next_episode.
+      first_ep = $db_p[:episodes].where(show_guid: show[:guid])
+                                 .order(episode_order(show), :guid)
+                                 .first
       if first_ep
         mark_played(first_ep[:guid])
         uri = first_ep[:local_path] || first_ep[:url]
@@ -346,7 +420,7 @@ def process_show(target)
     return
   end
 
-  ep = find_next_episode(show[:guid])
+  ep = find_next_episode(show)
   if ep.nil?
     log("WARN: No unplayed episode found for: #{show[:title]}")
     return
@@ -390,6 +464,15 @@ def main
   if ARGV.include?("--set-limit")
     idx = ARGV.index("--set-limit")
     ok = cmd_set_limit(ARGV[idx + 1], ARGV[idx + 2])
+    exit(ok ? 0 : 1)
+  end
+
+  # --set-sortby <slug> <0|1>: set a show's episode ordering and exit without
+  # processing the schedule or running the prune pass. Exit status 0 on
+  # success, 1 on any failure, matching --set-limit's convention.
+  if ARGV.include?("--set-sortby")
+    idx = ARGV.index("--set-sortby")
+    ok = cmd_set_sortby(ARGV[idx + 1], ARGV[idx + 2])
     exit(ok ? 0 : 1)
   end
 
