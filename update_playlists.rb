@@ -322,6 +322,53 @@ def cmd_set_sortby(target, raw)
   true
 end
 
+# --catchup <slug> [days]: fast-forward a show's playback position to the
+# present. Every episode published more than [days] days ago (default 30) is
+# marked played, so the next scheduled slot picks up at the recent end of the
+# archive instead of the backlog. The date basis is published_at alone, NOT
+# coalesced with created_at: old episodes pulled in by a recent backfill carry
+# a recent created_at and must not escape the catchup. Rows with no
+# published_at (episodes no longer listed in the feed) are caught up too --
+# they are the stale tail and already sort after dated rows. published_at is
+# stored as a UTC "YYYY-MM-DD HH:MM:SS" string (see fetch_podcasts.rb), so the
+# cutoff is built in the same format and SQLite compares the strings
+# lexicographically. Resolves the show by exact slug first, then by feed_url,
+# the same lookup cmd_set_limit and cmd_set_sortby use. Only the played flag
+# is touched: no files are deleted, so no queue protection is needed and an
+# episode already queued or on air keeps playing normally. Returns true when
+# the update was made.
+def cmd_catchup(target, raw_days)
+  unless target
+    log("ERROR: Usage: update_playlists.rb --catchup <slug> [days]   (default 30)")
+    return false
+  end
+  days = 30
+  if raw_days
+    unless raw_days.match?(/\A\d+\z/) && raw_days.to_i > 0
+      log("ERROR: days must be a positive integer, got: #{raw_days}")
+      return false
+    end
+    days = raw_days.to_i
+  end
+  cutoff = (Time.now.utc - days * 86400).strftime("%Y-%m-%d %H:%M:%S")
+
+  show = $db_s[:shows].where(slug: target).first
+  show ||= $db_s[:shows].where(feed_url: target).first
+  if show.nil?
+    log("ERROR: Show not found: #{target}")
+    return false
+  end
+
+  # Sequel.| builds the OR explicitly. A plain .where(...).or(...) chain would
+  # OR the nil clause against the WHOLE filter and catch up other shows' rows.
+  stale = Sequel.|({ published_at: nil }, Sequel[:published_at] < cutoff)
+  scope = $db_p[:episodes].where(show_guid: show[:guid]).where(stale)
+  count = scope.count
+  scope.update(played: 1)
+  log("CATCHUP: show '#{show[:slug]}' marked #{count} episode(s) published before #{cutoff} as played (cutoff: #{days} days)")
+  true
+end
+
 # --export <file.opml>: write every registered show as a standard OPML 2.0
 # subscription list, ordered by slug. The outline format is the one gPodder
 # and fetch_podcasts.rb --import-opml read: type="rss" with text, title, and
@@ -473,6 +520,15 @@ def main
   if ARGV.include?("--set-sortby")
     idx = ARGV.index("--set-sortby")
     ok = cmd_set_sortby(ARGV[idx + 1], ARGV[idx + 2])
+    exit(ok ? 0 : 1)
+  end
+
+  # --catchup <slug> [days]: mark episodes published before the cutoff as
+  # played and exit. Exit status 0 on success, 1 on any failure, matching
+  # --set-limit's convention.
+  if ARGV.include?("--catchup")
+    idx = ARGV.index("--catchup")
+    ok = cmd_catchup(ARGV[idx + 1], ARGV[idx + 2])
     exit(ok ? 0 : 1)
   end
 

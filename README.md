@@ -65,7 +65,7 @@ The key design decision: **liquidsoap never relays a live Icecast mount directly
 | `station.liq` | The Liquidsoap config: queue-reading `request.dynamic`, poller, fallback mux, background music, Icecast output (plain HTTP or TLS per `config.json`). |
 | `scheduler.rb` | The clock. Run from cron every minute; matches `schedule.txt` against the current time and writes the due URI into the queue file. Includes three dry-fire dev hooks. |
 | `fetch_podcasts.rb` | Podcast ingestion: add/remove/archive shows, import OPML, download new episodes (bounded by each show's `episode_limit`), sync with a gPodder server. |
-| `update_playlists.rb` | Legacy playlist writer (its per-show files under `storage/queue/` are not in the air path) **and** the control panel for per-show episode retention: `--set-limit`, `--set-sortby`, `--prune`, `--prune-dry-run`, plus the `--json` inventory report and the `--export` OPML subscription list. Its prune pass runs from cron at :30. |
+| `update_playlists.rb` | Legacy playlist writer (its per-show files under `storage/queue/` are not in the air path) **and** the control panel for per-show episode retention: `--set-limit`, `--set-sortby`, `--catchup`, `--prune`, `--prune-dry-run`, plus the `--json` inventory report and the `--export` OPML subscription list. Its prune pass runs from cron at :30. |
 | `run_radio.sh` | Launcher for every JRuby script: sets the gem environment and JVM heap, then `exec`s jruby. |
 | `console.sh` | Interactive `jirb` console with the same gem environment, running as the `liquidsoap` user. |
 | `install_for_jruby` | One-shot installer: gems, databases, `config.json`, systemd unit, cron entries. |
@@ -245,13 +245,14 @@ Two jobs. The legacy one: per-show playlist files. On each run it reads `schedul
 
 The current job: it owns per-show episode retention. It is where limits are set (`--set-limit`), and its prune pass enforces them on disk -- deleting the oldest-recorded episodes and their files beyond a show's cap, with queued and on-air episodes protected. The installer's cron entry runs the script at :30 every hour, so the prune pass runs whether or not anything is scheduled.
 
-On each invocation, in order: `--prune` (prune only, then exit), `--set-limit` (set and exit), `--set-sortby` (set and exit), the prune pass for every show with `episode_limit > 0`, then the legacy schedule processing.
+On each invocation, in order: `--prune` (prune only, then exit), `--set-limit` (set and exit), `--set-sortby` (set and exit), `--catchup` (set and exit), the prune pass for every show with `episode_limit > 0`, then the legacy schedule processing.
 
 | Option | Effect |
 |---|---|
 | *(no arguments)* | Prune pass, then process the current tick and write per-show playlist files. |
 | `--set-limit <slug> <n>` | Set a show's `episode_limit` to `n` and exit without processing the schedule or pruning. `<slug>` may be the show's slug or its feed URL; `0` removes the limit (unlimited). Missing or non-numeric arguments are rejected; exit status is 0 on success, 1 on any failure. Logs the old and new values. |
 | `--set-sortby <slug> <0\|1>` | Set a show's `sortby` and exit without processing the schedule or pruning. Same argument handling as `--set-limit`: `<slug>` may be the show's slug or its feed URL, the value must be `0` or `1`, and the exit status is 0 on success, 1 on any failure. Logs the old and new values. See **Per-show episode ordering** below. |
+| `--catchup <slug> [days]` | Mark every episode of a show published more than `[days]` days ago (default 30) as played, then exit without processing the schedule or pruning. Fast-forwards the show's playback position to the present: the next scheduled slot picks up at the recent end of the archive instead of the backlog. `<slug>` may be the show's slug or its feed URL; exit status 0 on success, 1 on any failure. Logs the marked count and the cutoff date. See **Catching up a show's playback position** below. |
 | `--prune` | Run the retention prune pass only, then exit (no schedule processing). |
 | `--prune-dry-run` | Make the prune pass a dry run: logs `would delete` per episode and a summary with the bytes that would be freed, deletes nothing. Combine with `--prune` for a prune-only dry run. |
 | `--json` | Additionally print a JSON summary of every registered show: slug, title, total/played/unplayed episode counts, and `limit`. Useful for monitoring scripts. |
@@ -332,6 +333,29 @@ sudo -u liquidsoap ./run_radio.sh update_playlists.rb --set-sortby <slug> 1
 
 ---
 
+## Catching up a show's playback position (--catchup)
+
+A show whose backlog runs years behind (a feed added late, or an oldest-first show still working through its archive) can be fast-forwarded to the present without deleting anything:
+
+```
+sudo -u liquidsoap ./run_radio.sh update_playlists.rb --catchup <slug> 30
+```
+
+Every episode published more than 30 days ago is marked played; the next scheduled slot then picks the newest unplayed episode (or, for an oldest-first show, the oldest unplayed one) within the last month instead of from the backlog. `[days]` defaults to 30, and the log line states the count and the cutoff date:
+
+```
+CATCHUP: show 'the_bradcast' marked 2147 episode(s) published before 2026-10-30 04:12:00 as played (cutoff: 30 days)
+```
+
+Details worth knowing:
+
+- The date basis is `episodes.published_at` alone, not coalesced with `created_at`: old episodes pulled in by a recent backfill carry a recent download date and must not escape the catchup.
+- Rows with no `published_at` (episodes no longer listed in the feed) are caught up too; they are the stale tail and already sort after dated rows.
+- Only the played flag moves. No files are deleted, so no queue protection applies and an episode already queued or on air keeps playing normally.
+- It composes with `--set-sortby`: catch up first, then choose the order the recent episodes play in.
+
+---
+
 ## station.liq, in brief
 
 The Liquidsoap config is extensively commented in the file itself; the load-bearing design points:
@@ -377,6 +401,7 @@ The Liquidsoap config is extensively commented in the file itself; the load-bear
 - Episode inventory as JSON (includes each show's `limit`): `./run_radio.sh update_playlists.rb --json`.
 - Cap a show: `./run_radio.sh update_playlists.rb --set-limit <slug> 12` (0 = no limit).
 - Set a show's play order: `./run_radio.sh update_playlists.rb --set-sortby <slug> 1` (1 = oldest first, 0 = newest first).
+- Fast-forward a show to recent episodes: `./run_radio.sh update_playlists.rb --catchup <slug> 30` (marks everything published more than 30 days ago as played).
 - Preview retention deletions: `./run_radio.sh update_playlists.rb --prune --prune-dry-run`.
 - Export the registry as OPML: `./run_radio.sh update_playlists.rb --export <file.opml>` (path must be writable by the `liquidsoap` user).
 

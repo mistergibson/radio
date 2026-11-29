@@ -52,6 +52,8 @@
 # ############################################################# Morning
 # Revolutionary Left Radio (3 Hour Slot) 7am-10am
 0 7 * * 6	show	revolutionary_left_radio
+# Conservation News 
+0 9 * * 0    shim    conservation_news
 # Long Now Foundation
 0 10 * * 6	show	long_now
 # Demand Utopia
@@ -109,7 +111,7 @@
 0 21 * * 0	show	the_mmt_podcast_with_patricia_pino_christian_reilly
 # Money on the Left
 0 22 * * 0	show	money_on_the_left
-# CrazyTown
+# Conservation News 
 0 23 * * 0    show    conservation_news
 # ############################################################# Evening
 # fin
