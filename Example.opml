@@ -2,7 +2,7 @@
 <opml version="2.0">
   <head>
     <title>Radio show subscriptions</title>
-    <dateCreated>Fri, 27 Nov 2026 12:47:57 -0800</dateCreated>
+    <dateCreated>Mon, 30 Nov 2026 08:48:15 -0800</dateCreated>
   </head>
   <body>
     <outline type="rss" text="12 Byzantine Rulers: The History of The Byzantine Empire" title="12 Byzantine Rulers: The History of The Byzantine Empire" xmlUrl="https://12byzantinerulers.com/rss.xml"/>
@@ -29,12 +29,12 @@
     <outline type="rss" text="Jacobin Radio" title="Jacobin Radio" xmlUrl="https://pinecast.com/feed/jacobin"/>
     <outline type="rss" text="Keeping Democracy Alive with Burt Cohen" title="Keeping Democracy Alive with Burt Cohen" xmlUrl="http://feeds2.feedburner.com/BurtCohen"/>
     <outline type="rss" text="Late Night Linux All Episodes" title="Late Night Linux All Episodes" xmlUrl="https://latenightlinux.com/feed/all"/>
-    <outline type="rss" text="Linux in the Ham Shack" title="Linux in the Ham Shack" xmlUrl="https://lhspodcast.info/index.xml"/>
     <outline type="rss" text="Long Now" title="Long Now" xmlUrl="https://longnow.org/podcast.xml"/>
     <outline type="rss" text="Money on the Left" title="Money on the Left" xmlUrl="https://rss.buzzsprout.com/172776.rss"/>
     <outline type="rss" text="Norman Centuries | A Norman History Podcast by Lars Brownworth" title="Norman Centuries | A Norman History Podcast by Lars Brownworth" xmlUrl="https://normancenturies.com/rss.xml"/>
     <outline type="rss" text="Open Source with Christopher Lydon" title="Open Source with Christopher Lydon" xmlUrl="https://radioopensource.org/feed/"/>
     <outline type="rss" text="Ralph Nader Radio Hour" title="Ralph Nader Radio Hour" xmlUrl="https://api.substack.com/feed/podcast/1047405.rss"/>
+    <outline type="rss" text="Remote Ruby" title="Remote Ruby" xmlUrl="https://feeds.buzzsprout.com/2260490.rss"/>
     <outline type="rss" text="Revolutionary Left Radio" title="Revolutionary Left Radio" xmlUrl="https://revolutionaryleftradio.libsyn.com/rss"/>
     <outline type="rss" text="Revolutions" title="Revolutions" xmlUrl="https://revolutionspodcast.libsyn.com/rss"/>
     <outline type="rss" text="Solarpunk Presents" title="Solarpunk Presents" xmlUrl="https://feeds.acast.com/public/shows/solarpunk-presents"/>

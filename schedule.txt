@@ -84,14 +84,14 @@
 0 22 * * 6	show	ashes_ashes
 # ################################################################### Sunday
 # ############################################################# Morning
-# 21st Century Wire
+# 21st Century Wire (3 Hours)
 0 7 * * 0	show	21st_century_wire
 # Volts (2 Hours)
-0 8 * * 0	show	volts
-# Citizen Radio
-0 10 * * 0	show	citizen_radio
-# Final Straw Radio
-0 11 * * 0	show	the_final_straw_radio
+0 10 * * 0	show	volts
+# Citizen Radio --> relocate
+# 0 10 * * 0	show	citizen_radio
+# Final Straw Radio --> relocate
+# 0 11 * * 0	show	the_final_straw_radio
 # ############################################################# Afternoon
 # From What-if to What-next
 0 13 * * 0	show	from_what_if_to_what_next
@@ -105,8 +105,8 @@
 0 18 * * 0    stream    https://streams.kpfa.org:8443/kpfa    3600
 # Keeping Democracy Alive
 0 19 * * 0	show	keeping_democracy_alive_with_burt_cohen
-# Linux in the Ham Shack
-0 20 * * 0	show	linux_in_the_ham_shack
+# Remote Ruby 
+0 20 * * 0	show	remote_ruby
 # MMT Podcast
 0 21 * * 0	show	the_mmt_podcast_with_patricia_pino_christian_reilly
 # Money on the Left
