@@ -11,6 +11,11 @@
 # Resolution rules:
 #   stream -> ffmpeg captures the live URL to a finite MP3 in captures/ for
 #             RUNLENGTH seconds (default 3600) and that LOCAL path is queued.
+#             A detached supervisor (this same script re-invoked with
+#             --supervise-capture) watches the capture for the rest of the
+#             slot: whenever the writer dies early, it retries the relay into
+#             a NEW part file every ~10s and re-queues it, so a brief
+#             upstream outage no longer costs the remainder of the slot.
 #   show   -> look up the slug in subscriptions.db, find the next unplayed
 #             episode in played.db (prefer local_path, fall back to url),
 #             mark it played, and write that path/url.
@@ -79,6 +84,10 @@ CAPTURE_STALL_SECONDS = 120
 # handshake outlasted the sleep, the queue was cleared, and a healthy capture
 # played to nobody.
 CAPTURE_STARTUP_SECONDS = 30
+# Seconds between relay-retry attempts once a capture's writer has died
+# mid-slot. The supervisor sleeps this long between attempts until the slot's
+# writing window closes.
+CAPTURE_RETRY_SECONDS = 10
 
 # Create dirs and make them world-writable-ish (0775) so the cron-run process
 # can write into them even though the installer's chown ran before queues/ existed.
@@ -494,10 +503,18 @@ def fire_stream(url, runlength_sec = nil)
   # The documented-working form on JRuby is: a SINGLE shell String for the
   # command, plus plain FILENAME strings for :out/:err. We quote every path
   # and the URL so shell word-splitting can't break them.
-  sh_cmd = %(ffmpeg -hide_banner -loglevel error -i "#{url}" -t #{dur} -acodec libmp3lame -b:a 128k -y "#{cap}")
-  fflog  = "#{cap}.fflog"
-  pid    = spawn(sh_cmd, out: fflog, err: fflog)
-  log("STREAM CAPTURE started: #{url} -> #{cap} (pid=#{pid}, dur=#{dur}s)")
+  # The writer is owned by a detached supervisor for the whole slot: this
+  # script re-invokes itself through run_radio.sh (the same launcher the cron
+  # line uses, so interpreter and gem environment come from one place and no
+  # interpreter path is hard-coded) with --supervise-capture. That process
+  # runs the ffmpeg invocation as its first attempt and owns relay retries
+  # for the rest of the slot; see supervise_capture. The patient wait and
+  # the queue write below are unchanged: they watch the capture FILE, not
+  # the writer process, so they work identically over the supervisor.
+  sup_cmd = %(#{File.join(SCRIPT_DIR, "run_radio.sh")} scheduler.rb --supervise-capture "#{url}" "#{cap}" #{dur})
+  fflog   = "#{cap}.fflog"
+  pid     = spawn(sup_cmd, out: fflog, err: fflog)
+  log("STREAM CAPTURE started: #{url} -> #{cap} (pid=#{pid}, dur=#{dur}s, supervised)")
 
   # Give ffmpeg a moment to open the input and start writing. We judge success
   # purely by whether the capture file has real bytes in it -- that's the actual
@@ -536,18 +553,116 @@ def fire_stream(url, runlength_sec = nil)
   else
     # ffmpeg wrote nothing within the grace period -- clear the queue so
     # background music carries the slot instead of liquidsoap replaying a
-    # stale/broken URI, and stop the writer so it cannot capture unwatched.
-    log("WARN: capture not ready after #{waited}s (size=0); clearing queue -> background music")
+    # stale/broken URI. The supervisor is deliberately left running: it keeps
+    # retrying the relay until the slot's window closes, and a later
+    # successful attempt re-queues a fresh part file, so an upstream that
+    # recovers still delivers the rest of the slot. (Its first retry waits
+    # CAPTURE_RETRY_SECONDS + CAPTURE_STARTUP_SECONDS before starting, so its
+    # re-queue always lands after this clear and can never be wiped by it.)
+    log("WARN: capture not ready after #{waited}s (size=0); clearing queue -> background music (supervisor keeps retrying)")
     clear_uri_file(QUEUE_FILE)
-    begin
-      Process.kill("TERM", pid)
-      log("KILLED capture writer pid=#{pid} (no bytes after #{waited}s)")
-    rescue => e
-      log("WARN: could not kill capture writer pid=#{pid}: #{e.message}")
-    end
     ff_err = File.read("#{cap}.fflog") rescue "<no log>"
     log("ffmpeg stderr: #{ff_err.strip[0, 400]}")
   end
+end
+
+# --- Relay-retry supervisor ---------------------------------------------------
+# Spawned detached by fire_stream and alive for the whole slot. Runs the first
+# capture attempt itself, then watches: whenever the writer exits before the
+# slot's window closes (upstream error, dropped connection), it clears the
+# queue exactly as the stalled-capture watchdog does, and retries the relay
+# into a NEW part file every CAPTURE_RETRY_SECONDS until the window closes.
+#
+# Why a NEW file per attempt: ffmpeg cannot append to an existing output file,
+# and station.liq's poller only cuts in when the queue names a URI different
+# from the last one it handed out -- re-queuing the dead path would be
+# invisible to it. A part file (<base>_r2.mp3, _r3.mp3, ...) is a new URI, so
+# the resumed relay cuts in live. Each attempt is bounded by the REMAINING
+# window (-t), so a late reconnect can never overshoot the slot end.
+#
+# The first retry waits CAPTURE_RETRY_SECONDS + CAPTURE_STARTUP_SECONDS before
+# starting (later ones just CAPTURE_RETRY_SECONDS): fire_stream's give-up
+# clear lands ~30s into the slot, and this keeps the first re-queue safely
+# after it so the two can never race.
+#
+# The supervisor's own log lines go to the first capture's .fflog (fire_stream
+# redirects this process's stdout/stderr there), so retry activity is read
+# next to ffmpeg's stderr. A writer that hangs WITHOUT exiting (connected but
+# silent) is not retried: the supervisor blocks in Process.wait until ffmpeg
+# exits, the stalled-capture watchdog still clears the queue in that case, and
+# the supervisor ends with the slot. Bounding that hang with an ffmpeg
+# read-timeout is a separate change, deliberately not mixed in here.
+def supervise_capture(url, cap, dur)
+  # Forward TERM to the running ffmpeg child, so a kill aimed at the
+  # supervisor tears the writer down too, not just the watcher.
+  child_pid = nil
+  Signal.trap("TERM") do
+    begin
+      Process.kill("TERM", child_pid) if child_pid
+    rescue StandardError
+      nil
+    end
+    exit!(0)
+  end
+
+  slot_end = Time.now.to_i + dur
+  attempt  = 1
+  loop do
+    remaining = slot_end - Time.now.to_i
+    break if remaining <= 0
+
+    attempt_cap = attempt == 1 ? cap : cap.sub(/\.mp3\z/, "_r#{attempt}.mp3")
+    sh_cmd = %(ffmpeg -hide_banner -loglevel error -i "#{url}" -t #{remaining} -acodec libmp3lame -b:a 128k -y "#{attempt_cap}")
+    fflog  = "#{attempt_cap}.fflog"
+    log("SUPERVISED CAPTURE attempt #{attempt}: #{attempt_cap} (-t #{remaining}s)")
+    child_pid = spawn(sh_cmd, out: fflog, err: fflog)
+
+    if attempt > 1
+      # Retry attempts queue themselves: same patient wait fire_stream uses,
+      # then the same TTL convention (remaining + 300 slack, actual_end =
+      # remaining). No bytes within the grace: kill the attempt and try again.
+      size = 0
+      waited = 0
+      while waited < CAPTURE_STARTUP_SECONDS
+        sleep 2
+        waited += 2
+        size = File.exist?(attempt_cap) ? File.size(attempt_cap) : 0
+        break if size > 0
+      end
+      if size > 0
+        write_uri_file(QUEUE_FILE, attempt_cap, remaining + 300, remaining)
+        log("QUEUED stream capture (retry #{attempt}): #{attempt_cap} (size=#{size} bytes so far, expires in #{remaining + 300}s)")
+      else
+        begin
+          Process.kill("TERM", child_pid)
+          log("CAPTURE RETRY: attempt #{attempt} produced no bytes in #{waited}s; killed pid=#{child_pid}, will retry")
+        rescue => e
+          log("WARN: could not kill retry writer pid=#{child_pid}: #{e.message}")
+        end
+        child_pid = nil
+        sleep(CAPTURE_RETRY_SECONDS)
+        attempt += 1
+        next
+      end
+    end
+
+    Process.wait(child_pid)
+    child_pid = nil
+
+    # Ran the window out: the normal end. Leave the queue exactly as
+    # fire_stream / the last successful retry wrote it; normal expiry takes
+    # over. (ffmpeg exits slightly before slot_end because -t bounds the
+    # capture, so the 2s tolerance absorbs that skew.)
+    break if slot_end - Time.now.to_i <= 2
+
+    # Early exit with slot left: the writer died. Hand air back the same way
+    # the stalled-capture watchdog does, then keep retrying.
+    log("CAPTURE RETRY: writer exited early after attempt #{attempt} (#{slot_end - Time.now.to_i}s of slot left); clearing queue -> background music")
+    clear_uri_file(QUEUE_FILE)
+    sleep(attempt == 1 ? CAPTURE_RETRY_SECONDS + CAPTURE_STARTUP_SECONDS : CAPTURE_RETRY_SECONDS)
+    attempt += 1
+  end
+  log("SUPERVISED CAPTURE finished after #{attempt} attempt(s)")
 end
 
 # Fire a SHIM entry: like a show, but only when nothing is actually playing.
@@ -609,6 +724,22 @@ end
 
 def main
   now = Time.now
+
+  # Internal entry point: the relay-retry supervisor spawned detached by
+  # fire_stream. It runs its own loop and manages the queue itself, so it
+  # must NOT fall through to the per-minute tick logic below (no expiry
+  # checks, no schedule match, no fire markers).
+  if ARGV[0] == "--supervise-capture"
+    url = ARGV[1]
+    cap = ARGV[2]
+    dur = ARGV[3]&.to_i
+    if url.nil? || url.empty? || cap.nil? || cap.empty? || dur.nil? || dur <= 0
+      log("ERROR: --supervise-capture requires <url> <capture_path> <duration_seconds>")
+      return
+    end
+    supervise_capture(url, cap, dur)
+    return
+  end
 
   # Lazy expiry first: whatever was queued earlier stops airing at its slot
   # end (or the 4h show cap / capture+5min stream cap) without needing a new

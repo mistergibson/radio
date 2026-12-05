@@ -50,10 +50,12 @@
 0 23 * * 1-5    show    history_of_philosophy_without_any_gaps
 # ################################################################### Saturday
 # ############################################################# Morning
-# Revolutionary Left Radio (3 Hour Slot) 7am-10am
-0 7 * * 6	show	revolutionary_left_radio
-# Conservation News 
-0 9 * * 0    shim    conservation_news
+# Radio Ecoshock
+0 7 * * 6	show	radio_ecoshock_cd_quality_feed
+# Citizen Radio
+0 8 * * 0	show	citizen_radio
+# Final Straw Radio
+0 9 * * 0	show	the_final_straw_radio
 # Long Now Foundation
 0 10 * * 6	show	long_now
 # Demand Utopia
@@ -88,10 +90,6 @@
 0 7 * * 0	show	21st_century_wire
 # Volts (2 Hours)
 0 10 * * 0	show	volts
-# Citizen Radio --> relocate
-# 0 10 * * 0	show	citizen_radio
-# Final Straw Radio --> relocate
-# 0 11 * * 0	show	the_final_straw_radio
 # ############################################################# Afternoon
 # From What-if to What-next
 0 13 * * 0	show	from_what_if_to_what_next

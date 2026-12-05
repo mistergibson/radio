@@ -19,11 +19,12 @@ settings.log.level.set(3)
 # --- Load config ---
 # Explicit type annotation required: without it, fields used only in #{...}
 # interpolations default to null (see liquidsoap json docs).
-let json.parse ({ storage, icecast = { host, port, mount, source_username, source_password, ssl_certificate } }
+let json.parse ({ storage, icecast = { host, port, mount, source_username, source_password, ssl_certificate }, audio = { leveling } }
                 : { storage: string,
                     icecast: { host: string, port: int, mount: string,
                                source_username: string, source_password: string,
-                               ssl_certificate: string } })
+                               ssl_certificate: string },
+                    audio: { leveling: bool } })
   = file.contents("config.json")
 
 storage_base = storage
@@ -214,7 +215,30 @@ mux = fallback(track_sensitive=false, [show_source, background_music])
 # enough data to compose with. Those half-composed frames are the "bad data"
 # that stopped clients. Layer handoffs are hard cuts now, which is exactly how
 # live radio beds work; the encoder only ever sees complete, valid frames.
-main_out = mksafe(mux)
+main_out = mksafe(if leveling then normalize(down=1., mux) else mux end)
+
+# Loudness leveling (config.json audio.leveling). The complaint was shows
+# playing quieter than the background music; normalize() rides the gain up
+# and down to even RMS loudness across sources. It sits INSIDE mksafe so the
+# safety silence mksafe injects is never what normalize measures -- and the
+# operator's own threshold (-40 dB RMS) keeps near-silence from triggering
+# gain regardless. Tuned 3 Dec 2026 after a day on the defaults: music still
+# played louder than shows, because down=0.1 (the default) slammed the gain
+# back down within a tenth of a second on every loud moment while up=10 took
+# seconds to climb back -- dynamic show audio ratcheted down and never
+# recovered, dense music sat at the target. down=1. makes back-off respond
+# to sustained loudness rather than transients. Remaining knobs, one at a
+# time if listening asks: gain_max 12 -> 18 if a show needs more boost than
+# the cap allows, up 10 -> 5 if the rise feels too slow, and
+# track_sensitive=false to carry gain across the music->show boundary.
+# The config field is named "leveling" and NOT "normalize" on purpose: the
+# json.parse pattern binds one top-level variable per field name, and a
+# variable named `normalize` would shadow the normalize() operator itself.
+if leveling then
+  print("Audio leveling: normalize() on (target -13 dB RMS, gain +/-12 dB, back-off 1 s)")
+else
+  print("Audio leveling: off")
+end
 
 # --- Output to Icecast ---
 # One branch per transport. The TLS branch passes transport=http.transport.ssl(),

@@ -152,6 +152,8 @@ cat > "${CONFIG_JSON}" <<EOF
     "source_username": "${ICECAST_SRC_USER}",
     "source_password": "${ICECAST_SRC_PASS}",
     "ssl_certificate": "" },
+  "audio": {
+    "leveling": true },
   "gpodder": {
     "enabled": ${GP_ENABLED},
     "host": "${GP_HOST}",
