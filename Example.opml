@@ -2,7 +2,7 @@
 <opml version="2.0">
   <head>
     <title>Radio show subscriptions</title>
-    <dateCreated>Sat, 05 Dec 2026 10:57:59 -0800</dateCreated>
+    <dateCreated>Sat, 12 Dec 2026 09:56:18 -0800</dateCreated>
   </head>
   <body>
     <outline type="rss" text="12 Byzantine Rulers: The History of The Byzantine Empire" title="12 Byzantine Rulers: The History of The Byzantine Empire" xmlUrl="https://12byzantinerulers.com/rss.xml"/>
@@ -10,7 +10,7 @@
     <outline type="rss" text="Alan Watts Podcast" title="Alan Watts Podcast" xmlUrl="http://feeds.feedburner.com/alanwatts"/>
     <outline type="rss" text="Alternative Visions" title="Alternative Visions" xmlUrl="http://alternativevisions.podbean.com/feed/"/>
     <outline type="rss" text="Ashes Ashes" title="Ashes Ashes" xmlUrl="https://pinecast.com/feed/ashes-ashes"/>
-    <outline type="rss" text="Citizen Radio" title="Citizen Radio" xmlUrl="http://feeds.feedburner.com/CitizenRadio"/>
+    <outline type="rss" text="Citizen Radio" title="Citizen Radio" xmlUrl="https://archive.org/services/collection-rss.php?collection=citizenradio"/>
     <outline type="rss" text="Clarkesworld Magazine" title="Clarkesworld Magazine" xmlUrl="https://clarkesworldmagazine.com/?feed=podcast"/>
     <outline type="rss" text="Clearing the FOG with co-hosts Margaret Flowers and Kevin Zeese" title="Clearing the FOG with co-hosts Margaret Flowers and Kevin Zeese" xmlUrl="https://clearingthefogradioshow.libsyn.com/rss"/>
     <outline type="rss" text="Common Censored" title="Common Censored" xmlUrl="https://commoncensored.libsyn.com/rss"/>
@@ -36,6 +36,7 @@
     <outline type="rss" text="RADIO ECOSHOCK - CD Quality Feed" title="RADIO ECOSHOCK - CD Quality Feed" xmlUrl="http://www.ecoshock.org/feed/cdquality"/>
     <outline type="rss" text="Ralph Nader Radio Hour" title="Ralph Nader Radio Hour" xmlUrl="https://api.substack.com/feed/podcast/1047405.rss"/>
     <outline type="rss" text="Remote Ruby" title="Remote Ruby" xmlUrl="https://feeds.buzzsprout.com/2260490.rss"/>
+    <outline type="rss" text="Revolutionary Left Radio" title="Revolutionary Left Radio" xmlUrl="https://revolutionaryleftradio.libsyn.com/rss"/>
     <outline type="rss" text="Revolutions" title="Revolutions" xmlUrl="https://revolutionspodcast.libsyn.com/rss"/>
     <outline type="rss" text="Solarpunk Presents" title="Solarpunk Presents" xmlUrl="https://feeds.acast.com/public/shows/solarpunk-presents"/>
     <outline type="rss" text="Sustainability Solved" title="Sustainability Solved" xmlUrl="https://feeds.captivate.fm/sustainabilitysolvedpodcast/"/>
